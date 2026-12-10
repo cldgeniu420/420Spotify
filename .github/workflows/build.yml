@@ -5,9 +5,13 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-ios-dylib:
-    runs-on: macos-latest
+    runs-on: macos-15-intel
 
     steps:
       - name: Checkout repository
@@ -18,7 +22,7 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
 
-      - name: Locate files and compile 420.dylib (arm64)
+      - name: Compile 420.dylib (iOS arm64)
         run: |
           set -euo pipefail
           echo "=== Repository files ==="
@@ -33,24 +37,67 @@ jobs:
             fi
           fi
 
+          mkdir -p "$GITHUB_WORKSPACE/output"
           MAKEFILE_PATH="$(find . -maxdepth 4 \( -name 'Makefile' -o -name 'Makefile.txt' \) -not -path './.git/*' | head -n 1 || true)"
-          if [ -z "$MAKEFILE_PATH" ]; then
-            echo "::error::Makefile не найден. Загрузи 420-spotify-ios.zip в корень репозитория."
-            exit 1
+
+          if [ -n "$MAKEFILE_PATH" ]; then
+            BUILD_ROOT="$(dirname "$MAKEFILE_PATH")"
+            MAKEFILE_NAME="$(basename "$MAKEFILE_PATH")"
+            echo "Found $MAKEFILE_NAME in: $BUILD_ROOT"
+            cd "$BUILD_ROOT"
+            make -f "$MAKEFILE_NAME" clean || true
+            make -f "$MAKEFILE_NAME"
+            DYLIB_FOUND="$(find . -maxdepth 3 -name '420.dylib' | head -n 1)"
+            cp "$DYLIB_FOUND" "$GITHUB_WORKSPACE/output/420.dylib"
+          else
+            echo "No Makefile found; compiling Objective-C++ sources directly with iphoneos clang++..."
+            SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
+            mkdir -p build
+
+            SRCS=()
+            while IFS= read -r -d '' f; do
+              SRCS+=("$f")
+            done < <(find . -maxdepth 2 \( -name '*.mm' -o -name '*.m' \) -not -path './.git/*' -not -path './build/*' -not -path './output/*' -print0)
+
+            if [ "${#SRCS[@]}" -eq 0 ]; then
+              echo "::error::No .mm or .m source files found to compile."
+              exit 1
+            fi
+
+            echo "Compiling ${#SRCS[@]} source files:"
+            printf '  %s\n' "${SRCS[@]}"
+
+            xcrun --sdk iphoneos clang++ \
+              -arch arm64 \
+              -dynamiclib \
+              -isysroot "$SDK_PATH" \
+              -miphoneos-version-min=15.0 \
+              -std=gnu++17 \
+              -fobjc-arc \
+              -fPIC \
+              -O2 \
+              -Wno-deprecated-declarations \
+              -I. \
+              -install_name "@rpath/420.dylib" \
+              -framework Foundation \
+              -framework UIKit \
+              -framework QuartzCore \
+              -framework CoreGraphics \
+              -framework CoreImage \
+              -framework MediaPlayer \
+              -lobjc \
+              "${SRCS[@]}" \
+              -o build/420.dylib
+
+            codesign --force --sign - build/420.dylib
+            cp build/420.dylib "$GITHUB_WORKSPACE/output/420.dylib"
           fi
 
-          BUILD_ROOT="$(dirname "$MAKEFILE_PATH")"
-          MAKEFILE_NAME="$(basename "$MAKEFILE_PATH")"
-          echo "Found $MAKEFILE_NAME in: $BUILD_ROOT"
-
-          cd "$BUILD_ROOT"
-          make -f "$MAKEFILE_NAME" clean
-          make -f "$MAKEFILE_NAME"
-
-          mkdir -p "$GITHUB_WORKSPACE/output"
-          cp build/420.dylib "$GITHUB_WORKSPACE/output/420.dylib"
+          echo "=== Verifying output/420.dylib ==="
+          ls -lh "$GITHUB_WORKSPACE/output/420.dylib"
           file "$GITHUB_WORKSPACE/output/420.dylib"
           otool -L "$GITHUB_WORKSPACE/output/420.dylib"
+          codesign -dv "$GITHUB_WORKSPACE/output/420.dylib" 2>&1 || true
 
       - name: Upload 420.dylib artifact
         uses: actions/upload-artifact@v4

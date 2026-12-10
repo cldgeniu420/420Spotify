@@ -1,0 +1,33 @@
+name: Build 420.dylib
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ios-dylib:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode and iOS SDK info
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+
+      - name: Compile 420.dylib (arm64)
+        run: |
+          make clean
+          make
+          file build/420.dylib
+          otool -L build/420.dylib
+
+      - name: Upload 420.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 420-dylib-arm64
+          path: build/420.dylib
+          retention-days: 30
